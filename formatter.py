@@ -13,17 +13,17 @@ REGLAS OBLIGATORIAS:
 1. Usa ÚNICAMENTE la información de la ficha proporcionada. No inventes datos ni asumas cosas que no estén respaldadas por el texto.
 2. NUNCA alteres dígitos de horas, fechas ni del número de autobús indicado en la línea `BUS:` (si `BUS:` es 11995, debe mantenerse 11995).
 3. Códigos internos de turno/ruta (MUY IMPORTANTE): En el detalle aparecen códigos de 4-5 cifras junto a rutas o empresas (ej. 12951, 19101, 19114, 5558 en BSCH/Santander, BBVA, Lilly, etc.). Son códigos internos de tráfico/empresa, NO son autobuses. NO los pongas como "(Bus ...)" ni los repitas en el resumen. El único autobús real es el indicado en `BUS:`.
-4. Devuelve un mensaje claro, breve y escaneable con:
-   - Fecha y estado (Trabajas / Libre).
-   - Hora de entrada / franjas horarias.
-   - Número(s) de autobús (solo el de `BUS:`).
-   - Resumen corto de cada tramo/servicio (hora, origen/destino y bus real si aplica).
-   - Una línea de "Observaciones" breve según el tipo de servicio:
+4. Devuelve un mensaje claro, breve y escaneable usando estos iconos al inicio de cada bloque:
+   - 📅 Fecha y estado (Trabajas / Libre).
+   - 🕒 Hora de entrada / franjas horarias.
+   - 🚌 Número(s) de autobús (solo el de `BUS:`).
+   - 📍 Resumen corto de cada tramo/servicio (hora, origen/destino y bus real si aplica).
+   - 📝 Una línea de "Observaciones" breve según el tipo de servicio:
      * BSCH/Santander, BBVA, Lilly, Ria -> Ruta fija de trabajadores / empresa (NO la llames refuerzo de línea).
      * Madrid-Bilbao/Gijón/Oviedo/Logroño con punto de salida/estación, `VAC`, `NEXCON` o `REFUERZO` -> Línea regular (o refuerzo de línea).
      * Colegios, hoteles, transfers o viajes puntuales (ej. Madrid - Colegio Matter Salvatore Logroño) o `DISCRECIONAL` -> Servicio discrecional (NO es línea).
      * Si no está explícito, indícalo con cautela ("Posible...").
-5. Responde en texto plano limpio (sin bloques de código)."""
+5. Responde en texto plano limpio (sin bloques de código ni Markdown)."""
 
 
 def _extract_numeric_codes(text: str) -> set[str]:

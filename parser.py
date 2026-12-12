@@ -48,10 +48,6 @@ def obtener_fecha(ruta_pdf: Path, texto_completo: str) -> str:
 
 
 def _agrupar_lineas_visuales(words: list[dict], tolerancia_y: float = 4.0) -> list[dict]:
-    """
-    Agrupa palabras de pdfplumber en líneas visuales según cercanía vertical (top).
-    Devuelve una lista de dicts con top, bottom y texto normalizado/bruto.
-    """
     if not words:
         return []
 
@@ -85,18 +81,12 @@ def _agrupar_lineas_visuales(words: list[dict], tolerancia_y: float = 4.0) -> li
 
 
 def _parece_cabecera_otro_conductor(linea_norm: str, nombre_norm: str) -> bool:
-    """
-    Detecta si una línea visual parece el inicio del turno/bloque de otro conductor
-    (p. ej. 'ANGEL SERRANO CONDE ARROYO T6' o 'JOSE RAMON OCEJO').
-    """
     if not linea_norm or nombre_norm in linea_norm:
         return False
 
-    # Ignora líneas que empiezan por hora (ej. '08.10 ...' o '16:00 ...')
     if re.match(r"^\d{1,2}[:.]\d{2}\b", linea_norm):
         return False
 
-    # Ignora líneas con palabras típicas de servicio o lugares
     palabras_servicio = {
         "REFUERZO", "DISCRECIONAL", "LINEA", "BILBAO", "MADRID", "BURGOS",
         "FIJO", "EST.", "AERPTO", "AEROPUERTO", "HOTEL", "COLEGIO", "TRANSFER",
@@ -108,10 +98,8 @@ def _parece_cabecera_otro_conductor(linea_norm: str, nombre_norm: str) -> bool:
     if any(tok in palabras_servicio for tok in tokens):
         return False
 
-    # Quita un posible código de turno final como T5, T6, T10
     tokens_sin_turno = [t for t in tokens if not re.fullmatch(r"T\d{1,2}", t)]
 
-    # Un nombre de conductor suele tener entre 2 y 5 palabras alfabéticas sin dígitos
     if 2 <= len(tokens_sin_turno) <= 5 and all(
         re.fullmatch(r"[A-ZÁÉÍÓÚÜÑ.]+", t) for t in tokens_sin_turno
     ):
@@ -126,19 +114,12 @@ def _calcular_limites_y(
     y_nombre_bottom: float,
     nombre_norm: str,
 ) -> tuple[float, float]:
-    """
-    Calcula (top_corte, bottom_corte) usando coordenadas visuales:
-    - Baja lo suficiente para abarcar de 1 a 6+ líneas propias.
-    - Para justo antes del siguiente conductor/bloque si aparece debajo.
-    - Evita invadir a un conductor anterior que esté por encima.
-    """
     words = pagina.extract_words(keep_blank_chars=False)
     lineas_vis = _agrupar_lineas_visuales(words)
 
     top_corte = max(0.0, y_nombre_top - 4.0)
     bottom_corte = min(pagina.height, y_nombre_bottom + 320.0)
 
-    # 1. Revisar si hay otro conductor justo por encima (más cerca que 45 pt)
     for l in reversed(lineas_vis):
         if l["bottom"] < y_nombre_top - 2.0:
             if _parece_cabecera_otro_conductor(l["norm"], nombre_norm):
@@ -147,7 +128,6 @@ def _calcular_limites_y(
                     top_corte = limite_superior_seguro
             break
 
-    # 2. Buscar el siguiente conductor o marcador por debajo de tu nombre
     candidatos_inferior = []
     for l in lineas_vis:
         if l["top"] <= y_nombre_bottom + 6.0:
@@ -162,11 +142,40 @@ def _calcular_limites_y(
 
     if candidatos_inferior:
         siguiente_bloque_y = min(candidatos_inferior)
-        # Asegura un mínimo razonable por si el bloque tiene varias líneas pegadas,
-        # pero sin pasarse del siguiente conductor
         bottom_corte = min(bottom_corte, max(y_nombre_bottom + 24.0, siguiente_bloque_y))
 
     return top_corte, bottom_corte
+
+
+def _extraer_candidatos_bus(detalle: str) -> list[str]:
+    """
+    Extrae números candidatos a bus en cada línea de servicio:
+    - Descarta números seguidos de ' - ' (suelen ser códigos de servicio/parada).
+    - Toma el último número de 4-5 dígitos de cada línea de servicio (o antes de FIJO).
+    """
+    candidatos = []
+    for linea in detalle.splitlines():
+        ln = normalizar(linea)
+        if not ln:
+            continue
+
+        # Ignora líneas que son solo el nombre del conductor
+        if normalizar(NOMBRE_OBJETIVO) in ln and not re.search(r"\b\d{1,2}[:.]\d{2}\b", ln):
+            continue
+
+        # Elimina patrones tipo "12951 - " que suelen identificar servicio/parada
+        ln_sin_codigos = re.sub(r"\b\d{4,5}\s*-\s*", "", ln)
+
+        # Si hay algo antes de FIJO, recorta ahí para evitar palabras posteriores
+        ln_sin_codigos = re.split(r"\bFIJO\b", ln_sin_codigos)[0].strip()
+
+        nums_linea = re.findall(r"\b\d{4,5}\b", ln_sin_codigos)
+        if nums_linea:
+            ultimo_num = nums_linea[-1]
+            if ultimo_num not in candidatos:
+                candidatos.append(ultimo_num)
+
+    return candidatos
 
 
 def extraer_ficha(ruta_pdf: Path) -> str:
@@ -228,28 +237,15 @@ def extraer_ficha(ruta_pdf: Path) -> str:
 
     detalle = "\n".join(bloques_recortados)
     horas = list(dict.fromkeys(re.findall(r"\b\d{1,2}[:.]\d{2}\b", detalle)))
+    candidatos_bus = _extraer_candidatos_bus(detalle)
 
-    buses = []
-    posibles_vuelos_o_codigos = []
-    for num in dict.fromkeys(re.findall(r"\b\d{4,5}\b", normalizar(detalle))):
-        contexto_match = re.search(rf".{{0,25}}\b{re.escape(num)}\b.{{0,25}}", normalizar(detalle))
-        ctx = contexto_match.group(0) if contexto_match else ""
-        if any(k in ctx for k in ["VUELO", "FLT", "FLIGHT", "IBERIA", "RYANAIR", "VUELING", "AIR"]):
-            posibles_vuelos_o_codigos.append(num)
-        else:
-            buses.append(num)
-
-    salida = [
-        f"FECHA: {fecha}",
-        "ESTADO: Trabajas",
-        f"HORAS DETECTADAS: {', '.join(horas) if horas else 'Revisar'}",
-        f"DETALLE:\n{detalle}",
-        f"BUS: {', '.join(buses) if buses else 'Revisar'}",
-    ]
-    if posibles_vuelos_o_codigos:
-        salida.append(f"CODIGOS / POSIBLES VUELOS: {', '.join(posibles_vuelos_o_codigos)}")
-
-    return "\n".join(salida)
+    return (
+        f"FECHA: {fecha}\n"
+        f"ESTADO: Trabajas\n"
+        f"HORAS DETECTADAS: {', '.join(horas) if horas else 'Revisar'}\n"
+        f"DETALLE:\n{detalle}\n"
+        f"POSIBLE BUS (VERIFICAR): {', '.join(candidatos_bus) if candidatos_bus else 'Revisar'}"
+    )
 
 
 def main() -> None:

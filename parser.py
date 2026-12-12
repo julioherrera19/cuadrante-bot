@@ -89,11 +89,14 @@ def _parece_cabecera_otro_conductor(linea_norm: str, nombre_norm: str) -> bool:
 
     palabras_servicio = {
         "REFUERZO", "DISCRECIONAL", "LINEA", "BILBAO", "MADRID", "BURGOS",
-        "FIJO", "EST.", "AERPTO", "AEROPUERTO", "HOTEL", "COLEGIO", "TRANSFER",
+        "GIJON", "OVIEDO", "LOGRONO", "SANTANDER", "BANCO", "CIUDAD",
+        "FINANCIERA", "RIA", "VAC", "FIJO", "EST.", "AERPTO", "AEROPUERTO",
+        "HOTEL", "COLEGIO", "TRANSFER", "MATTER", "SALVATORE", "SALVATORIS",
         "RUTA", "PAX", "AVDA", "AV.", "C/", "CTRA", "MONCLOA", "ATOCHA",
         "CHAMARTIN", "ALUCHE", "POZUELO", "BOADILLA", "VALPORTILLO", "MANOTERAS",
         "TABLAS", "NEXCON", "BBVA", "BSCH", "ACCIONA", "LILLY", "PAUSA",
-        "REMUNERADA", "SIGUIENTE", "LAREDO", "MOVER", "BUS",
+        "REMUNERADA", "SIGUIENTE", "LAREDO", "MOVER", "BUS", "ARCIPRESTE",
+        "COLONIA", "JARDIN", "AMERICA",
     }
     tokens = linea_norm.split()
     if any(tok in palabras_servicio for tok in tokens):

@@ -6,6 +6,15 @@ import pdfplumber
 
 NOMBRE_OBJETIVO = "JULIO JOSE HERRERA LAINEZ"
 
+MARCADORES_SIGUIENTE_BLOQUE = [
+    "TURNO",
+    "CONDUCTOR",
+    "SERVICIO",
+    "OBSERVACIONES",
+    "TOTAL",
+    "RESUMEN",
+]
+
 
 def normalizar(texto: str) -> str:
     sin_tildes = "".join(
@@ -38,9 +47,44 @@ def obtener_fecha(ruta_pdf: Path, texto_completo: str) -> str:
     return "Fecha no detectada"
 
 
+def _calcular_bottom_corte(pagina, y_nombre_top: float, y_nombre_bottom: float, palabras_nombre: set[str]) -> float:
+    """
+    Calcula hasta dónde bajar en la página para capturar de 1 a 6+ líneas
+    de tu bloque sin invadir el siguiente bloque/conductor.
+    """
+    words = pagina.extract_words(keep_blank_chars=False)
+    candidatos_y = []
+
+    for w in words:
+        w_top = w["top"]
+        if w_top <= y_nombre_bottom + 4:
+            continue
+
+        txt_norm = normalizar(w["text"])
+        if not txt_norm or txt_norm in palabras_nombre:
+            continue
+
+        # Si aparece otro nombre en mayúsculas o un marcador de siguiente bloque
+        # claramente por debajo de la primera línea del bloque
+        if w_top > y_nombre_bottom + 14 and any(
+            txt_norm.startswith(m) for m in MARCADORES_SIGUIENTE_BLOQUE
+        ):
+            candidatos_y.append(w_top - 2)
+
+    limite_seguro = min(pagina.height, y_nombre_bottom + 240)
+    minimo_util = min(pagina.height, y_nombre_bottom + 80)
+
+    if candidatos_y:
+        siguiente_y = min(candidatos_y)
+        return max(minimo_util, min(siguiente_y, limite_seguro))
+
+    return limite_seguro
+
+
 def extraer_ficha(ruta_pdf: Path) -> str:
     nombre_norm = normalizar(NOMBRE_OBJETIVO)
     partes_nombre = nombre_norm.split()
+    palabras_nombre = set(partes_nombre)
     texto_total_paginas = []
     bloques_recortados = []
 
@@ -53,44 +97,55 @@ def extraer_ficha(ruta_pdf: Path) -> str:
                 continue
 
             words = pagina.extract_words()
-            y_tops = []
-            y_bottoms = []
+            apariciones = []
+
             for i in range(len(words) - len(partes_nombre) + 1):
                 ventana = " ".join(
                     normalizar(words[i + j]["text"]) for j in range(len(partes_nombre))
                 )
                 if ventana == nombre_norm:
-                    for j in range(len(partes_nombre)):
-                        y_tops.append(words[i + j]["top"])
-                        y_bottoms.append(words[i + j]["bottom"])
+                    y_top = min(words[i + j]["top"] for j in range(len(partes_nombre)))
+                    y_bottom = max(words[i + j]["bottom"] for j in range(len(partes_nombre)))
+                    apariciones.append((y_top, y_bottom))
 
-            if y_tops:
-                top_corte = max(0, min(y_tops) - 2)
-                bottom_corte = min(pagina.height, max(y_bottoms) + 36)
+            for y_top_match, y_bottom_match in apariciones:
+                top_corte = max(0, y_top_match - 4)
+                bottom_corte = _calcular_bottom_corte(
+                    pagina, y_top_match, y_bottom_match, palabras_nombre
+                )
+
                 recorte = pagina.crop((0, top_corte, pagina.width, bottom_corte))
                 txt_recorte = recorte.extract_text(layout=True) or ""
 
                 lineas_limpias = []
-                for l in txt_recorte.splitlines():
+                for idx, l in enumerate(txt_recorte.splitlines()):
                     ln = normalizar(l)
                     if not ln:
                         continue
-                    if (
-                        nombre_norm not in ln
-                        and not re.search(r"\d", ln)
-                        and len(ln.split()) >= 2
-                        and not any(
-                            k in ln
-                            for k in [
-                                "REFUERZO", "DISCRECIONAL", "LINEA", "BILBAO",
-                                "MADRID", "BURGOS", "FIJO", "EST.",
-                            ]
-                        )
-                    ):
-                        break
+
+                    # Evita cortar en líneas de destino o notas válidas con 2+ palabras
+                    if idx > 0 and nombre_norm not in ln:
+                        if any(ln.startswith(m) for m in MARCADORES_SIGUIENTE_BLOQUE):
+                            break
+                        # Si aparece una línea en todo mayúsculas con 3+ palabras que parece
+                        # cabecera de otra sección y no tiene horas, números de bus ni palabras clave de servicio
+                        palabras_servicio = [
+                            "REFUERZO", "DISCRECIONAL", "LINEA", "BILBAO",
+                            "MADRID", "BURGOS", "FIJO", "EST.", "AERPTO",
+                            "AEROPUERTO", "HOTEL", "COLEGIO", "TRANSFER", "T1", "T2", "T3", "T4",
+                        ]
+                        if (
+                            l.strip().isupper()
+                            and len(ln.split()) >= 4
+                            and not re.search(r"\d", ln)
+                            and not any(k in ln for k in palabras_servicio)
+                        ):
+                            break
+
                     lineas_limpias.append(l.strip())
 
-                bloques_recortados.append("\n".join(lineas_limpias))
+                if lineas_limpias:
+                    bloques_recortados.append("\n".join(lineas_limpias))
 
     texto_total = "\n".join(texto_total_paginas)
     fecha = obtener_fecha(ruta_pdf, texto_total)
@@ -100,15 +155,29 @@ def extraer_ficha(ruta_pdf: Path) -> str:
 
     detalle = "\n".join(bloques_recortados)
     horas = list(dict.fromkeys(re.findall(r"\b\d{1,2}[:.]\d{2}\b", detalle)))
-    buses = list(dict.fromkeys(re.findall(r"\b\d{4,5}\b", normalizar(detalle))))
 
-    return (
-        f"FECHA: {fecha}\n"
-        f"ESTADO: Trabajas\n"
-        f"HORAS DETECTADAS: {', '.join(horas) if horas else 'Revisar'}\n"
-        f"DETALLE:\n{detalle}\n"
-        f"BUS: {', '.join(buses) if buses else 'Revisar'}"
-    )
+    buses = []
+    posibles_vuelos_o_codigos = []
+    for num in dict.fromkeys(re.findall(r"\b\d{4,5}\b", normalizar(detalle))):
+        # Busca contexto alrededor del número en el detalle normalizado
+        contexto_match = re.search(rf".{{0,25}}\b{re.escape(num)}\b.{{0,25}}", normalizar(detalle))
+        ctx = contexto_match.group(0) if contexto_match else ""
+        if any(k in ctx for k in ["VUELO", "FLT", "FLIGHT", "IBERIA", "RYANAIR", "VUELING", "AIR"]):
+            posibles_vuelos_o_codigos.append(num)
+        else:
+            buses.append(num)
+
+    salida = [
+        f"FECHA: {fecha}",
+        "ESTADO: Trabajas",
+        f"HORAS DETECTADAS: {', '.join(horas) if horas else 'Revisar'}",
+        f"DETALLE:\n{detalle}",
+        f"BUS: {', '.join(buses) if buses else 'Revisar'}",
+    ]
+    if posibles_vuelos_o_codigos:
+        salida.append(f"CODIGOS / POSIBLES VUELOS: {', '.join(posibles_vuelos_o_codigos)}")
+
+    return "\n".join(salida)
 
 
 def main() -> None:

@@ -92,7 +92,8 @@ def _parece_cabecera_otro_conductor(linea_norm: str, nombre_norm: str) -> bool:
         "FIJO", "EST.", "AERPTO", "AEROPUERTO", "HOTEL", "COLEGIO", "TRANSFER",
         "RUTA", "PAX", "AVDA", "AV.", "C/", "CTRA", "MONCLOA", "ATOCHA",
         "CHAMARTIN", "ALUCHE", "POZUELO", "BOADILLA", "VALPORTILLO", "MANOTERAS",
-        "TABLAS", "NEXCON", "BBVA", "BSCH", "ACCIONA", "LILLY",
+        "TABLAS", "NEXCON", "BBVA", "BSCH", "ACCIONA", "LILLY", "PAUSA",
+        "REMUNERADA", "SIGUIENTE", "LAREDO", "MOVER", "BUS",
     }
     tokens = linea_norm.split()
     if any(tok in palabras_servicio for tok in tokens):
@@ -114,23 +115,21 @@ def _calcular_limites_y(
     y_nombre_bottom: float,
     nombre_norm: str,
 ) -> tuple[float, float]:
+    """
+    En este cuadrante, el nombre del conductor encabeza su bloque y sus filas
+    (incluido su bus en la columna amarilla) van DEBAJO hasta el siguiente conductor.
+    Empezamos justo en y_nombre_top para no arrastrar el bus ni la última hora
+    del conductor anterior.
+    """
     words = pagina.extract_words(keep_blank_chars=False)
     lineas_vis = _agrupar_lineas_visuales(words)
 
-    top_corte = max(0.0, y_nombre_top - 4.0)
+    top_corte = max(0.0, y_nombre_top - 1.0)
     bottom_corte = min(pagina.height, y_nombre_bottom + 320.0)
-
-    for l in reversed(lineas_vis):
-        if l["bottom"] < y_nombre_top - 2.0:
-            if _parece_cabecera_otro_conductor(l["norm"], nombre_norm):
-                limite_superior_seguro = min(pagina.height, l["bottom"] + 3.0)
-                if limite_superior_seguro > top_corte:
-                    top_corte = limite_superior_seguro
-            break
 
     candidatos_inferior = []
     for l in lineas_vis:
-        if l["top"] <= y_nombre_bottom + 6.0:
+        if l["top"] <= y_nombre_bottom + 4.0:
             continue
 
         if any(l["norm"].startswith(m) for m in MARCADORES_SIGUIENTE_BLOQUE):
@@ -142,40 +141,37 @@ def _calcular_limites_y(
 
     if candidatos_inferior:
         siguiente_bloque_y = min(candidatos_inferior)
-        bottom_corte = min(bottom_corte, max(y_nombre_bottom + 24.0, siguiente_bloque_y))
+        bottom_corte = min(bottom_corte, max(y_nombre_bottom + 18.0, siguiente_bloque_y))
 
     return top_corte, bottom_corte
 
 
-def _extraer_candidatos_bus(detalle: str) -> list[str]:
+def _extraer_buses_propios(lineas_bloque: list[str], nombre_norm: str) -> list[str]:
     """
-    Extrae números candidatos a bus en cada línea de servicio:
-    - Descarta números seguidos de ' - ' (suelen ser códigos de servicio/parada).
-    - Toma el último número de 4-5 dígitos de cada línea de servicio (o antes de FIJO).
+    Extrae los números de 4-5 dígitos que aparecen en las filas propias
+    (debajo de la línea de tu nombre), excluyendo códigos seguidos de guion.
     """
-    candidatos = []
-    for linea in detalle.splitlines():
+    buses = []
+    tras_mi_nombre = False
+
+    for linea in lineas_bloque:
         ln = normalizar(linea)
         if not ln:
             continue
 
-        # Ignora líneas que son solo el nombre del conductor
-        if normalizar(NOMBRE_OBJETIVO) in ln and not re.search(r"\b\d{1,2}[:.]\d{2}\b", ln):
+        if nombre_norm in ln:
+            tras_mi_nombre = True
             continue
 
-        # Elimina patrones tipo "12951 - " que suelen identificar servicio/parada
-        ln_sin_codigos = re.sub(r"\b\d{4,5}\s*-\s*", "", ln)
+        if not tras_mi_nombre:
+            continue
 
-        # Si hay algo antes de FIJO, recorta ahí para evitar palabras posteriores
-        ln_sin_codigos = re.split(r"\bFIJO\b", ln_sin_codigos)[0].strip()
+        ln_limpia = re.sub(r"\b\d{4,5}\s*-\s*", "", ln)
+        for num in re.findall(r"\b\d{4,5}\b", ln_limpia):
+            if num not in buses:
+                buses.append(num)
 
-        nums_linea = re.findall(r"\b\d{4,5}\b", ln_sin_codigos)
-        if nums_linea:
-            ultimo_num = nums_linea[-1]
-            if ultimo_num not in candidatos:
-                candidatos.append(ultimo_num)
-
-    return candidatos
+    return buses
 
 
 def extraer_ficha(ruta_pdf: Path) -> str:
@@ -183,6 +179,7 @@ def extraer_ficha(ruta_pdf: Path) -> str:
     partes_nombre = nombre_norm.split()
     texto_total_paginas = []
     bloques_recortados = []
+    buses_detectados = []
 
     with pdfplumber.open(ruta_pdf) as pdf:
         for pagina in pdf.pages:
@@ -228,6 +225,9 @@ def extraer_ficha(ruta_pdf: Path) -> str:
 
                 if lineas_limpias:
                     bloques_recortados.append("\n".join(lineas_limpias))
+                    for b in _extraer_buses_propios(lineas_limpias, nombre_norm):
+                        if b not in buses_detectados:
+                            buses_detectados.append(b)
 
     texto_total = "\n".join(texto_total_paginas)
     fecha = obtener_fecha(ruta_pdf, texto_total)
@@ -237,14 +237,13 @@ def extraer_ficha(ruta_pdf: Path) -> str:
 
     detalle = "\n".join(bloques_recortados)
     horas = list(dict.fromkeys(re.findall(r"\b\d{1,2}[:.]\d{2}\b", detalle)))
-    candidatos_bus = _extraer_candidatos_bus(detalle)
 
     return (
         f"FECHA: {fecha}\n"
         f"ESTADO: Trabajas\n"
         f"HORAS DETECTADAS: {', '.join(horas) if horas else 'Revisar'}\n"
         f"DETALLE:\n{detalle}\n"
-        f"POSIBLE BUS (VERIFICAR): {', '.join(candidatos_bus) if candidatos_bus else 'Revisar'}"
+        f"BUS: {', '.join(buses_detectados) if buses_detectados else 'Revisar'}"
     )
 
 

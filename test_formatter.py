@@ -6,13 +6,9 @@ import requests
 from formatter import formatear_ficha_con_openrouter
 
 SAMPLE_WORKING_SHEET = (
-    "FECHA: 12 Diciembre 2026\n"
-    "ESTADO: Trabajas\n"
-    "HORAS DETECTADAS: 06:30, 14:15\n"
-    "DETALLE:\n"
-    "JULIO JOSE HERRERA LAINEZ\n"
-    "12345 - REFUERZO AEROPUERTO T4 06:30 -> 14:15 10799\n"
-    "BUS: 10799"
+    "FECHA: 12 Diciembre 2026\nESTADO: Trabajas\nHORAS DETECTADAS: 06:30, 14:15\n"
+    "DETALLE:\nJULIO JOSE HERRERA LAINEZ\n"
+    "12345 - REFUERZO AEROPUERTO T4 06:30 -> 14:15 10799\nBUS: 10799"
 )
 
 
@@ -20,20 +16,14 @@ def _build_mock_response(content_text: str) -> MagicMock:
     """Construye una respuesta simulada de OpenRouter con texto generado."""
     mock_response = MagicMock()
     mock_response.raise_for_status.return_value = None
-    mock_response.json.return_value = {
-        "choices": [{"message": {"content": content_text}}]
-    }
+    mock_response.json.return_value = {"choices": [{"message": {"content": content_text}}]}
     return mock_response
 
 
-def _format_with_mocked_post(
-    base_sheet: str, api_key: str, post_return=None
-) -> tuple[str, MagicMock]:
+def _format_with_mocked_post(base_sheet: str, api_key: str, post_return=None) -> tuple[str, MagicMock]:
     """Ejecuta `formatear_ficha_con_openrouter` con `requests.post` simulado."""
     with patch.dict(os.environ, {"OPENROUTER_API_KEY": api_key}, clear=False):
-        with patch(
-            "formatter.requests.post", return_value=post_return
-        ) as mock_post:
+        with patch("formatter.requests.post", return_value=post_return) as mock_post:
             result = formatear_ficha_con_openrouter(base_sheet)
     return result, mock_post
 
@@ -132,6 +122,22 @@ class TestFormatter(unittest.TestCase):
 
         # Assert
         self.assertEqual(result, formatted_output)
+
+    def test_GivenInternalRouteCodes_WhenModelOmitsThem_ThenAcceptsOutput(self) -> None:
+        # Arrange
+        bsch_sheet = (
+            "FECHA: 24 Martes\nESTADO: Trabajas\nHORAS DETECTADAS: 08.10, 15.00\n"
+            "DETALLE:\n12951 - BSCH MONCLOA 19101 - CIUDAD FINANCIERA 11995\nBUS: 11995"
+        )
+        clean_output = "24 Martes - Trabajas\nBus: 11995\nObservaciones: Ruta fija BSCH."
+        # Act
+        result, mock_post = _format_with_mocked_post(
+            bsch_sheet, "test-key", _build_mock_response(clean_output)
+        )
+        # Assert
+        self.assertEqual(result, clean_output)
+        system_msg = mock_post.call_args.kwargs["json"]["messages"][0]["content"]
+        self.assertIn("Códigos internos", system_msg)
 
 
 if __name__ == "__main__":

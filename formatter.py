@@ -4,6 +4,8 @@ import requests
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 DEFAULT_MODEL = "openai/gpt-4o-mini"
+BUS_CODE_PATTERN = re.compile(r"(?<!\d)\d{4,5}(?!\d)")
+BUS_LINE_PATTERN = re.compile(r"^BUS:\s*(.+)$", re.MULTILINE)
 
 SYSTEM_PROMPT = """Eres un asistente que formatea fichas de turno de conductor de autobús en español para leer rápido en el móvil.
 
@@ -19,58 +21,112 @@ REGLAS OBLIGATORIAS:
 4. Responde en texto plano limpio (sin bloques de código)."""
 
 
-def _extraer_numeros_relevantes(texto: str) -> set[str]:
-    horas = set(re.findall(r"\b\d{1,2}[:.]\d{2}\b", texto))
-    codigos_4_5 = set(re.findall(r"\b\d{4,5}\b", texto))
-    return horas | codigos_4_5
+def _extract_numeric_codes(text: str) -> set[str]:
+    """Extrae códigos numéricos de 4 o 5 dígitos sin absorber dígitos adyacentes."""
+    return set(BUS_CODE_PATTERN.findall(text))
+
+
+def _extract_expected_bus_codes(base_sheet: str) -> set[str]:
+    """Obtiene los números de autobús declarados en la línea BUS de la ficha base."""
+    bus_line_match = BUS_LINE_PATTERN.search(base_sheet)
+    if not bus_line_match:
+        return set()
+    return _extract_numeric_codes(bus_line_match.group(1))
+
+
+def _extract_openrouter_content(openrouter_response: dict) -> str:
+    """Extrae y limpia el texto generado de la respuesta JSON de OpenRouter."""
+    choices = openrouter_response.get("choices") or []
+    if not choices:
+        return ""
+    message = choices[0].get("message") or {}
+    return (message.get("content") or "").strip()
+
+
+def _request_openrouter_formatting(
+    base_sheet: str, api_key: str, model_name: str
+) -> str:
+    """Ejecuta la llamada HTTP a OpenRouter y devuelve el texto formateado."""
+    payload = {
+        "model": model_name,
+        "temperature": 0.1,
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": base_sheet},
+        ],
+    }
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "X-Title": "cuadrante-bot",
+    }
+
+    http_response = requests.post(
+        OPENROUTER_URL, json=payload, headers=headers, timeout=20
+    )
+    http_response.raise_for_status()
+    openrouter_response = http_response.json()
+    return _extract_openrouter_content(openrouter_response)
 
 
 def formatear_ficha_con_openrouter(ficha_base: str) -> str:
     """
-    Intenta dar un formato limpio y legible usando OpenRouter.
-    Si no hay API key, hay error de red o se pierde algún número clave
-    de la ficha original, devuelve `ficha_base` sin tocar.
+    Formatea una ficha de turno usando la API de OpenRouter para lectura rápida.
+
+    Args:
+        ficha_base (str): Texto estructurado extraído del PDF del cuadrante.
+
+    Returns:
+        str: Ficha formateada por OpenRouter, o `ficha_base` intacta si falta
+        la API key, el día es libre, ocurre un error o faltan buses obligatorios.
     """
-    api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
-    if not api_key or "ESTADO: Libre" in ficha_base:
+    if not ficha_base or "ESTADO: Libre" in ficha_base:
         return ficha_base
 
-    modelo = os.getenv("OPENROUTER_MODEL", "").strip() or DEFAULT_MODEL
+    api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    if not api_key:
+        print("[formatter] OPENROUTER_API_KEY vacía o no definida; usando ficha_base.")
+        return ficha_base
 
-    payload = {
-        "model": modelo,
-        "temperature": 0.1,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": ficha_base},
-        ],
-    }
-
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
+    model_name = os.getenv("OPENROUTER_MODEL", "").strip() or DEFAULT_MODEL
+    expected_bus_codes = _extract_expected_bus_codes(ficha_base)
 
     try:
-        resp = requests.post(OPENROUTER_URL, json=payload, headers=headers, timeout=20)
-        resp.raise_for_status()
-        data = resp.json()
-        contenido = (
-            data.get("choices", [{}])[0]
-            .get("message", {})
-            .get("content", "")
-            .strip()
+        formatted_shift_text = _request_openrouter_formatting(
+            ficha_base, api_key, model_name
         )
-        if not contenido:
-            return ficha_base
-
-        # Verifica que no desaparezca ningún número de 4-5 dígitos (buses/códigos)
-        # presente en la ficha base.
-        codigos_base = set(re.findall(r"\b\d{4,5}\b", ficha_base))
-        codigos_salida = set(re.findall(r"\b\d{4,5}\b", contenido))
-        if not codigos_base.issubset(codigos_salida):
-            return ficha_base
-
-        return contenido
-    except Exception:
+    except requests.HTTPError as http_error:
+        error_response = http_error.response
+        status_code = error_response.status_code if error_response is not None else "?"
+        body_preview = (
+            error_response.text[:200] if error_response is not None else str(http_error)
+        )
+        print(
+            f"[formatter] Error HTTP {status_code} de OpenRouter ({model_name}): "
+            f"{body_preview}"
+        )
         return ficha_base
+    except requests.RequestException as network_error:
+        print(f"[formatter] Error de red con OpenRouter: {network_error}")
+        return ficha_base
+    except Exception as unexpected_error:
+        print(
+            f"[formatter] Error inesperado ({type(unexpected_error).__name__}): "
+            f"{unexpected_error}"
+        )
+        return ficha_base
+
+    if not formatted_shift_text:
+        print("[formatter] OpenRouter devolvió respuesta vacía; usando ficha_base.")
+        return ficha_base
+
+    output_bus_codes = _extract_numeric_codes(formatted_shift_text)
+    missing_bus_codes = expected_bus_codes - output_bus_codes
+    if missing_bus_codes:
+        print(
+            f"[formatter] Faltan buses obligatorios {sorted(missing_bus_codes)} "
+            "en la respuesta; usando ficha_base."
+        )
+        return ficha_base
+
+    return formatted_shift_text

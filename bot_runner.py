@@ -2,6 +2,7 @@ import os
 import tempfile
 from pathlib import Path
 import requests
+from formatter import formatear_ficha_con_openrouter
 from parser import extraer_ficha
 
 TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
@@ -46,7 +47,10 @@ def main() -> None:
 
             pdf_local = tmp_path / doc["file_name"]
             pdf_local.write_bytes(pdf_bytes)
-            enviar_telegram(extraer_ficha(pdf_local))
+
+            ficha_base = extraer_ficha(pdf_local)
+            mensaje_final = formatear_ficha_con_openrouter(ficha_base)
+            enviar_telegram(mensaje_final)
 
     requests.get(f"{API_URL}/getUpdates", params={"offset": ultimo_id + 1}, timeout=15)
 

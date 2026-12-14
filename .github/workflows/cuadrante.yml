@@ -3,10 +3,10 @@ name: Procesar Cuadrante Telegram
 on:
   workflow_dispatch:
   schedule:
-    # Lunes a viernes (UTC): 10-15 UTC = 11:00-16:30 invierno / 12:00-17:30 verano (cada 30 min)
-    - cron: "*/30 10-15 * * 1-5"
-    # Tarde/noche cada 60 min: 16-23 UTC = 17:00-00:00 invierno / 18:00-01:00 verano
-    - cron: "0 16-23 * * 1-5"
+    # Lunes a viernes (UTC): minutos 07 y 37 para evitar congestión en :00/:30 (11:07-16:37 invierno / 12:07-17:37 verano)
+    - cron: "7,37 10-15 * * 1-5"
+    # Tarde/noche cada 60 min al minuto 23: 16-23 UTC = 17:23-00:23 invierno / 18:23-01:23 verano
+    - cron: "23 16-23 * * 1-5"
 
 jobs:
   procesar:
